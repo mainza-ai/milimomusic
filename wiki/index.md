@@ -2,7 +2,7 @@
 title: Milimo Music Wiki — Index
 type: index
 created: 2026-08-19
-updated: 2026-11-18
+updated: 2026-12-01
 ---
 
 # Milimo Music Wiki — Index
@@ -106,7 +106,8 @@ grouped by kind. Start at [overview](overview.md) for the synthesis, then drill 
 
 - [Decision Record 2026-11](decisions-2026-11.md) — D1–D6 scope decisions with evidence: delete YuE2 + Training Studio, single-user/multi-tenant-ready, keep HeartMuLa (demoted) + MuLaCover, fal-only cloud, automation yes / time-stretch no, no CUDA generation + published capability matrix. `tags: [decisions, scope, yue2, providers, multi-user, cloud-video, dsp, cuda, hardware-matrix]`
 - [Full Application Audit 2026-11](application-audit-2026-11.md) — whole-app audit: 14 P0 / 46 P1 findings across honesty, security, lifecycle, schema, DAW, video, CI, with a remediation-status table per section. `tags: [audit, gaps, security, reliability, daw, honesty, video, image, ops, ci]`
-- [Application Remediation Plan 2026-11](application-remediation-plan-2026-11.md) — 8-phase implementation plan scoped by D1–D6; original 85 tasks closed or deferred, plus **Phase 7: 29/29 music-video production tasks implemented** **Phase 8: capability upgrades (11/19 + 1 partial)**, **Phase 9: performance (8/12)** and **Phase 10: memory (11/12)** (truth, takes, delivery presets, QC, manifest, subject consistency, lip-sync registry, crash reconciliation, WAL checkpoint, leak verdict, budget guard). `tags: [plan, remediation, security, honesty, lifecycle, migrations, daw, video, ci]`
+- [Application Remediation Plan 2026-11](application-remediation-plan-2026-11.md) — 11-phase implementation plan scoped by D1–D6; original 85 tasks closed or deferred, plus **Phase 7: 29/29 music-video production**, **Phase 8: capability upgrades (11/19 + 1 partial)**, **Phase 9: performance (8/12)**, **Phase 10: memory (11/12)** and **Phase 11: runtime reliability (5/8)**. `tags: [plan, remediation, security, honesty, lifecycle, migrations, daw, video, ci, reliability]`
+- [Production Gaps Revalidation 2026-12](production-gaps-revalidation-2026-12.md) — live revalidation of the 2026-08 gaps report: the server was "healthy" while the generation lane was dead (one orphaned queue row killed the worker, hyphenated ids were rejected by the GUID binder); fixes, tests, remaining gaps (headless device, queue CLI, doctor) and Phase 11. `tags: [report, reliability, queue, worker, generation, startup, gaps]`
 - [Memory Management Audit 2026-11](memory-management-audit-2026-11.md) — measured memory baseline; ten findings (RSS vs footprint, 161 GiB MLX cache default, MPS watermark above RAM, unbounded pipeline cache, unbudgeted agent history, WAL growth); what shipped and Phase 10. `tags: [memory, audit, mlx, mps, unified-memory, agents, sqlite]`
 - [Performance Audit 2026-11](performance-audit-2026-11.md) — measured latency, boot, FFmpeg and bundle baseline; ten findings; what shipped (ETag/304, catalogue memo, thread cap, lazy LLM SDKs); the popular-but-wrong moves rejected with evidence, plus the measured SQLite pragma table. `tags: [performance, audit, latency, sqlite, ffmpeg, fastapi, react, benchmarking]`
 - [Caveat Investigation 2026-11](caveat-investigation-2026-11.md) — what the Phase 8 caveats actually are: weights vs code vs decision, five verdicts with evidence, six new gaps (G11–G16), and the resulting order of work. `tags: [audit, caveats, video, lip-sync, licensing, ci, gaps]`

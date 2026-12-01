@@ -44,6 +44,16 @@ so:
 - never claim a capability the code does not have; cite the measured number or omit it;
 - treat a doc edit as a normal change: verify links, then record it in `wiki/log.md`.
 
+**Songs are never repository content (2026-12-01, hard rule):** lyrics, song concepts,
+production briefs, video treatments, and any other personal creative work must **never**
+be written to `wiki/`, `docs/`, or any other path in this repository, and must never be
+committed or pushed. The wiki documents the platform, not the catalogue.
+
+- If asked to file a song, decline and say it stays outside the repo.
+- If one is found, delete it, remove its index/log references, and record the removal.
+- Do not quote lyrics in wiki pages, commit messages, or reports; describe the capability
+  instead.
+
 ---
 
 ## 2. Directory structure

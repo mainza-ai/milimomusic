@@ -21,6 +21,13 @@ def test_health_reports_process_and_memory(client):
     assert proc.get("open_fds", 0) >= 1
     assert "zombie_children" in proc
     assert body.get("memory", {}).get("rss_mb", 0) > 0
+    # A dead generation lane must be visible, not hidden behind queue depth.
+    worker = body.get("worker") or {}
+    assert "running" in worker
+    if worker.get("running"):
+        assert "last_poll_age_s" in worker
+    else:
+        assert worker.get("note") or worker.get("last_poll_age_s") is not None
 
 
 def test_hygiene_counts_zombies_without_raising():

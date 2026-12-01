@@ -3401,3 +3401,44 @@ Brought the documentation level with the code after the Phase 8–10 execution p
 
 Verification: link check across every touched page (0 broken); no code changed, so the
 suite stands at 800 backend / 38 frontend tests, ruff clean, parity 188/192.
+
+## [2026-12-01] policy | Personal song content removed from the wiki
+
+Three song pages (concept/lyrics, superseded drafts, video treatment) and their index/log
+entries were removed from the wiki. The working files were moved outside the repository, so
+nothing was lost and nothing song-related has ever been committed or pushed.
+
+[AGENTS.md](../AGENTS.md) now states the rule: lyrics, song concepts, briefs and treatments
+are personal creative work and must never be created, stored, committed or pushed in this
+repository. The wiki documents the platform, not the catalogue.
+
+Verification: `git status wiki/` clean; no `ghost-*` pages remain; index and log contain no
+song references. No code changed.
+
+## [2026-12-01] audit | Production gaps revalidated against the live app
+
+The server reported `ok` while the generation lane was dead. Live investigation found and fixed:
+
+- **Worker killed by one orphaned row.** `_run_one` read `job.status` before checking
+  `job is None`; the `AttributeError` escaped and silently ended the worker (it is held by
+  the singleton, so asyncio never logged it). 226 songs sat queued behind it.
+- **Hyphenated ids rejected by the pipeline.** The worker stores ids as strings; the GUID
+  binder calls `.hex`, so the `PROCESSING` claim raised before generation. Coerced once at
+  `pipeline.run()`.
+- **Failed tasks left jobs `queued`.** Now a pre-pipeline failure marks the job `FAILED`.
+- **Stale queued rows.** Boot recovery now sweeps queued music tasks whose job is gone or
+  terminal (bounded), instead of re-claiming them one per boot.
+- **Invisible lane health.** `/health` now reports worker `running`/`current_task`/
+  `last_poll_age_s` and returns 503 when the lane is dead with a backlog.
+
+New report: [Production Gaps Revalidation 2026-12](production-gaps-revalidation-2026-12.md),
+which also revalidates the 2026-08 report item by item and records the remaining gaps
+(headless/CPU device override, queue CLI, `doctor`, live end-to-end run). Added
+**Phase 11 — Runtime reliability (5/8)** to the plan.
+
+Environment note: real MLX generation reached the model and hooks, then aborted because
+`MTLCompilerService` is unreachable from this headless session; the local conda env was
+repaired (sqlmodel/alembic/mako) so migrations run and MLX is selected on a normal desktop.
+
+Verification: **807 backend tests** (7 new worker/queue/health tests), ruff clean, API
+parity 188/192, `/health` reports `worker.running=true`.

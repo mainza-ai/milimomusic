@@ -39,12 +39,13 @@ re-verification (§Corrections) and 9 are deferred with reasons below.** Phase 7
 | **10 — Memory** | 🟡 **11/12** | added 2026-11-18 from the [Memory Management Audit](memory-management-audit-2026-11.md); footprint telemetry, MLX/MPS caps, bounded pipeline cache, budgeted agent history, WAL limit and one release path shipped |
 | **9 — Performance** | 🟡 **8/12** | added 2026-11-18 from the [Performance Audit](performance-audit-2026-11.md); ETag/304 + catalogue memo + boot warm, thread cap, compression decision, lazy LLM SDKs, measured encoder choice, benchmark harness and parallel normalisation shipped |
 | **8 — Capability upgrades** | 🟡 **11/19** + 1 partial | added 2026-11-18 from the [Video Capability Landscape](video-capability-landscape-2026-11.md); verifier/reshoot, character library, external avatar tiers, licence gate, capability matrix, viseme timing, stall sweeper shipped — the weight-dependent adoptions are gated on smoke tests |
+| **11 — Runtime reliability** | 🟢 **5/8** | added 2026-12-01 from the [Production Gaps Revalidation](production-gaps-revalidation-2026-12.md); worker isolation, UUID coercion, boot queue sweep and health liveness shipped — headless device override, doctor and queue CLI remain |
 | **7 — Music video production** | ✅ **29/29** | added 2026-11-18 from the [Music Video Pipeline Audit](music-video-pipeline-audit-2026-11.md); implemented and verified the same day, plus follow-ups 7.26–7.29 (consistency, lip-sync registry, render reconciliation, chain scope) |
 
-**Verification (2026-11-18, after the execution pass):** backend `800 passed, 2 skipped,
-3 deselected` (0 failures); frontend `38 vitest tests`;
+**Verification (2026-12-01, after the runtime-reliability pass):** backend `807 passed,
+2 skipped, 3 deselected` (0 failures); frontend `38 vitest tests`;
 `tsc -b` + `vite build` green (entry 588 kB / 163 kB gz); `ruff` bug-class gate
-clean; API parity 178 routes / 182 client calls; Alembic at `0008`.
+clean; API parity 188 routes / 192 client calls; Alembic at `0009`.
 
 ### Deferred — with reasons, not silently dropped
 
@@ -475,6 +476,38 @@ library rather than a blog.
 - Nothing grows without a bound: caches, histories, WAL, task registries.
 - A leak is detectable as a slope, not as a crash.
 - An unload actually returns memory to the OS on both MLX and MPS paths.
+
+## Phase 11 — Runtime reliability (2026-12-01, added)
+
+Source: [Production Gaps Revalidation 2026-12](production-gaps-revalidation-2026-12.md). The
+live audit found the server reporting `ok` while the generation lane was dead: one
+orphaned queue row killed the worker, and the pipeline rejected the worker's hyphenated
+job ids. Startup/UI health is not pipeline health.
+
+> **Status: 5/8.** Shipped: per-task isolation + orphan-safe lookup (11.1), UUID coercion
+> at the pipeline boundary (11.2), boot sweep of queued tasks whose job is gone/terminal
+> (11.3), `/health` worker liveness with a 503 when the lane is dead and a backlog exists
+> (11.4), and regression tests for each. Remaining: queue CLI (11.5), headless/CPU device
+> override + Metal check (11.6), `doctor` (11.7) and a live end-to-end run on a GPU-capable
+> session (11.8).
+
+| ID | Task | Files | Acceptance |
+|---|---|---|---|
+| ✅ 11.1 | **Worker isolation.** A malformed/orphaned task closes itself; it cannot stop the lane. Resolve the job before reading `job.status`; log an unexpected worker death. | `core/worker.py` | One bad row is closed; the next queued song is claimed |
+| ✅ 11.2 | **UUID coercion at the pipeline boundary.** Accept hyphenated or hex ids and convert once before any GUID write. | `orchestration/pipeline.py` | `/generate/music` → task → claim → `PROCESSING` without `AttributeError: 'str' object has no attribute 'hex'` |
+| ✅ 11.3 | **Boot queue sweep.** Close queued music tasks whose job is missing or terminal (bounded), before the worker starts. | `core/worker.py` | 226 stale rows do not get handed to the lane after a restart |
+| ✅ 11.4 | **Health liveness.** `/health` reports worker `running`/`current_task`/`last_poll_age_s` and degrades (503) when the lane is dead with a backlog. | `main.py` | A dead lane is visible without reading the log |
+| 11.5 | **Queue operator surface.** `./milimo queue list`, `cancel --stale`, `retry`; show prompt/title/age, require explicit confirmation for deletes. | `milimo`, `core/task_queue.py` | Probe residue can be cleared without SQL |
+| 11.6 | **Headless device override.** `MILIMO_DEVICE=cpu` threaded through separator, transcription and providers, plus a Metal compiler probe. | `transcription/real_separator.py`, `core/hardware_*`, providers | Generation completes on a machine where `MTLCompilerService` is unreachable |
+| 11.7 | **`./milimo doctor`.** Interpreter + requirements, `mlx_audio`, weights, DB at head, disk floor, port, device/Metal availability. | `milimo` | One command explains why a job would fail before it fails |
+| 11.8 | **Live end-to-end revalidation.** Generate → separate → transcribe → MIDI/MusicXML → DAW on a GPU-capable desktop session, with timings. | — | A finished track with provenance, not just a green health check |
+
+### Phase 11 exit criteria
+
+- A dead or stalled generation lane is impossible to miss (`/health` degrades).
+- No single task can stop the queue; no queued task can outlive its job.
+- A headless/SSH install either generates on CPU or says exactly what is missing.
+- The full track workflow has been run end to end on real hardware.
 
 ## Decisions — closed (D1–D6)
 

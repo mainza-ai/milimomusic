@@ -361,3 +361,215 @@ def test_interrupted_generation_tasks_are_closed(queue, monkeypatch):
     closed = worker_mod.requeue_interrupted(engine=None)
     assert closed == 1
     assert queue.get_task("gen_job-x").status == "error"
+
+
+def test_orphaned_music_task_is_closed_and_the_lane_keeps_moving(queue, monkeypatch):
+    """A queued task whose job vanished must fail *that task*, not the worker.
+
+    Regression (2026-12-01): a stale probe row was claimed at boot, the job lookup
+    raised, the unhandled exception killed the generation task, and every later
+    song stayed `queued` while `/health` reported a healthy server.
+    """
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    import app.core.worker as worker_mod
+    from app.main import engine
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+    worker = worker_mod.GenerationWorker(engine=engine, poll_seconds=0)
+
+    missing = _uuid.uuid4().hex
+    worker_mod.GenerationWorker.enqueue(missing, {"prompt": "gone", "duration_ms": 5000})
+    claimed = worker._claim_next()
+    assert claimed is not None
+
+    _asyncio.run(worker._run_one(claimed))
+
+    stored = queue.get_task(claimed["task_id"])
+    assert stored.status == "error"
+    assert "no longer exists" in (stored.error or "")
+
+    # The lane is free: the next queued task can be claimed.
+    worker_mod.GenerationWorker.enqueue("job-next", {"prompt": "next"})
+    assert worker._claim_next() is not None
+
+
+def test_a_failing_job_lookup_does_not_escape_the_worker(queue, monkeypatch):
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    import app.core.worker as worker_mod
+    import app.main as main_mod
+    from app.main import engine
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+    worker = worker_mod.GenerationWorker(engine=engine, poll_seconds=0)
+
+    job_id = _uuid.uuid4()
+    worker_mod.GenerationWorker.enqueue(job_id.hex, {"prompt": "x"})
+    claimed = worker._claim_next()
+    assert claimed is not None
+
+    def boom(_session, _job_id):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(main_mod, "get_job_by_id", boom)
+    _asyncio.run(worker._run_one(claimed))          # must not raise
+
+    stored = queue.get_task(claimed["task_id"])
+    assert stored.status == "error"
+    assert "lookup failed" in (stored.error or "").lower()
+
+
+def test_the_worker_survives_a_task_that_raises(queue, monkeypatch):
+    import asyncio as _asyncio
+
+    import app.core.worker as worker_mod
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+    worker = worker_mod.GenerationWorker(engine=None, poll_seconds=0)
+
+    state = {"claims": 0}
+
+    def claim_next():
+        state["claims"] += 1
+        if state["claims"] == 1:
+            return {"task_id": "gen_boom", "payload": {"job_id": "job-boom"}}
+        worker._stopping = True
+        return None
+
+    async def run_one(_claimed):
+        raise RuntimeError("pipeline exploded")
+
+    monkeypatch.setattr(worker, "_claim_next", claim_next)
+    monkeypatch.setattr(worker, "_run_one", run_one)
+    monkeypatch.setattr(worker, "_finish", lambda *a, **k: None)
+
+    _asyncio.run(worker.run_forever())               # returns instead of dying
+
+    assert state["claims"] >= 2, "a failure must not stop the consumer loop"
+
+
+def test_hyphenated_job_ids_resolve_in_the_worker(queue, monkeypatch):
+    """Hyphenated UUID strings raised inside session.get; the resolver handles them.
+
+    Regression (2026-12-01): `/generate/music` enqueues `str(job.id)` (hyphenated),
+    and `session.get(Job, "<uuid-with-dashes>")` raised AttributeError before the
+    universal resolver ran.
+    """
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    import app.core.worker as worker_mod
+    from app.main import engine
+    from app.models import Job, JobStatus
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+    worker = worker_mod.GenerationWorker(engine=engine, poll_seconds=0)
+
+    job_id = _uuid.uuid4()
+    with Session(engine) as session:
+        session.add(Job(id=job_id, prompt="hyphenated", status=JobStatus.CANCELLED))
+        session.commit()
+
+    worker_mod.GenerationWorker.enqueue(str(job_id), {"prompt": "x", "duration_ms": 5000})
+    claimed = worker._claim_next()
+    assert claimed is not None
+    _asyncio.run(worker._run_one(claimed))
+
+    stored = queue.get_task(claimed["task_id"])
+    assert stored.status == "completed", stored.error
+
+    with Session(engine) as session:
+        session.delete(session.get(Job, job_id))
+        session.commit()
+
+
+def test_a_task_that_cannot_start_fails_its_job(queue, monkeypatch):
+    """The job row must not stay `queued` when the task dies before the pipeline."""
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    import app.core.worker as worker_mod
+    from app.main import engine
+    from app.models import Job, JobStatus
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+    worker = worker_mod.GenerationWorker(engine=engine, poll_seconds=0)
+
+    job_id = _uuid.uuid4()
+    with Session(engine) as session:
+        session.add(Job(id=job_id, prompt="bad request", status=JobStatus.QUEUED))
+        session.commit()
+
+    worker_mod.GenerationWorker.enqueue(str(job_id),
+                                        {"prompt": "x", "duration_ms": "not-a-number"})
+    claimed = worker._claim_next()
+    assert claimed is not None
+    _asyncio.run(worker._run_one(claimed))
+
+    assert queue.get_task(claimed["task_id"]).status == "error"
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        assert job.status == JobStatus.FAILED
+        assert "Invalid stored request" in (job.error_msg or "")
+        session.delete(job)
+        session.commit()
+
+
+def test_pipeline_accepts_a_hyphenated_job_id():
+    """The worker stores ids as hyphenated strings; the GUID binder needs a UUID.
+
+    Regression (2026-12-01): the pipeline claim raised
+    `AttributeError: 'str' object has no attribute 'hex'` before generation began.
+    """
+    import asyncio as _asyncio
+    import uuid as _uuid
+
+    from app.main import engine
+    from app.models import GenerationRequest, Job, JobStatus
+    from app.orchestration.pipeline import pipeline_orchestrator
+    from app.services.music_service import event_manager
+
+    job_id = _uuid.uuid4()
+    with Session(engine) as session:
+        session.add(Job(id=job_id, prompt="cancelled before start",
+                        status=JobStatus.CANCELLED))
+        session.commit()
+
+    req = GenerationRequest(prompt="x", duration_ms=5000)
+    # Returns at the QUEUED claim (rowcount 0) instead of raising AttributeError.
+    _asyncio.run(pipeline_orchestrator.run(str(job_id), req, engine, event_manager))
+
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        assert job.status == JobStatus.CANCELLED
+        session.delete(job)
+        session.commit()
+
+
+def test_boot_sweep_closes_queued_tasks_whose_job_is_gone(queue, monkeypatch):
+    """A stale queued row must not be handed to the lane after a restart."""
+    import uuid as _uuid
+
+    import app.core.worker as worker_mod
+    from app.main import engine
+
+    monkeypatch.setattr(worker_mod.DurableTaskQueue, "get_instance",
+                        classmethod(lambda cls, db_path=None: queue))
+
+    missing = _uuid.uuid4().hex
+    worker_mod.GenerationWorker.enqueue(missing, {"prompt": "gone", "duration_ms": 5000})
+
+    closed = worker_mod.requeue_interrupted(engine)
+
+    assert closed >= 1
+    stored = queue.get_task(f"gen_{missing}")
+    assert stored.status == "error"
+    assert "no longer exists" in (stored.error or "")

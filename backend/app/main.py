@@ -743,8 +743,26 @@ def health_check(response: Response):
     except Exception:
         queue_depth = None
 
+    # Worker liveness (2026-12-01). Queue depth alone was not enough: 226 songs sat
+    # behind a dead generation lane while `/health` happily said "ok".
+    worker_status = None
+    try:
+        from app.core.worker import GenerationWorker
+
+        instance = getattr(GenerationWorker, "_instance", None)
+        if instance is not None:
+            worker_status = instance.status()
+    except Exception:  # pragma: no cover - defensive
+        worker_status = None
+
+    worker_stalled = bool(
+        worker_status
+        and not worker_status.get("running")
+        and (queue_depth or 0) > 0
+    )
+
     disk = disk_status()
-    degraded = (not db_ok) or bool(ensure_disk_headroom())
+    degraded = (not db_ok) or bool(ensure_disk_headroom()) or worker_stalled
     if degraded:
         response.status_code = 503
 
@@ -755,6 +773,9 @@ def health_check(response: Response):
         "disk": disk,
         "disk_headroom_ok": ensure_disk_headroom() is None,
         "queue_depth": queue_depth,
+        # `running: false` with a non-empty queue is the failure mode that used to
+        # be invisible; it now degrades the health check.
+        "worker": worker_status or {"running": False, "note": "worker not initialised"},
         "generation": music_service.active_status(),
         "active_provider": active_caps.provider_id,
         "display_name": active_caps.display_name,

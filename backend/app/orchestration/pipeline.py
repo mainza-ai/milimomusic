@@ -80,6 +80,14 @@ class GenerateAndTranscribePipeline:
         transcription all contend for the same device (previously only
         inpainting took this lock, so concurrent runs raced unsynchronized).
         """
+        # The durable worker stores `job_id` as a string; the GUID column binder
+        # calls `.hex` on it and raises for a hyphenated str. Coerce once, here,
+        # so every downstream update (claim, progress, terminal state) is legal.
+        if not isinstance(job_id, UUID):
+            try:
+                job_id = UUID(str(job_id).strip().replace("-", ""))
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise ValueError(f"pipeline requires a UUID job id, got {job_id!r}") from exc
         job_id_str = str(job_id)
         logger.info(f"Starting orchestration pipeline for job {job_id_str}")
         await GlobalHardwareCoordinator.acquire_device("Audio Pipeline", modality="audio_gen")

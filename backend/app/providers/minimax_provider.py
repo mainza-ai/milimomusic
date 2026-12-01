@@ -1444,7 +1444,18 @@ class MiniMaxMusic3Provider(GenerationProvider):
         if os.environ.get("MINIMAX_MODEL_PATH") and os.path.isdir(os.environ["MINIMAX_MODEL_PATH"]):
             self.snapshot_path = os.environ["MINIMAX_MODEL_PATH"]
 
-        if _MLX_AUDIO_AVAILABLE and os.path.isdir(self.snapshot_path):
+        # MLX is Metal-only. `is_available()` can be true while the Metal compiler
+        # is unreachable (headless/SSH), where the first kernel aborts the whole
+        # process. Probe before attempting, and fall back honestly instead.
+        metal_ok = True
+        try:
+            from app.core.device import mps_usable
+
+            metal_ok = mps_usable()
+        except Exception:
+            pass
+
+        if _MLX_AUDIO_AVAILABLE and os.path.isdir(self.snapshot_path) and metal_ok:
             try:
                 # Steps scale roughly with length: ~2s per step, clamped to the model's
                 # allowed maximum of 30 (mlx_audio raises if steps > 30).
@@ -1521,6 +1532,11 @@ class MiniMaxMusic3Provider(GenerationProvider):
             if fallback_reason is None:
                 if not _MLX_AUDIO_AVAILABLE:
                     fallback_reason = f"mlx-audio unavailable: {_MLX_IMPORT_ERROR or 'not installed'}"
+                elif not metal_ok:
+                    fallback_reason = (
+                        "Apple Metal unavailable in this session "
+                        "(MTLCompilerService unreachable); using the DSP fallback"
+                    )
                 elif not os.path.isdir(self.snapshot_path):
                     fallback_reason = f"MiniMax Music 3 model snapshot not found at {self.snapshot_path}"
                 else:

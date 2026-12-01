@@ -101,6 +101,7 @@ Commands:
   stop             Stop running Milimo Music services
   restart          Restart all services
   status           Display status of services, health, and active model
+  doctor           Diagnose interpreter, weights, device/Metal, DB, FFmpeg, server
   build            Compile frontend assets for production
   install          Install system and application dependencies
   models           Inspect active audio/image/video models and cache
@@ -109,6 +110,7 @@ Commands:
 
 Examples:
   ./milimo start
+  ./milimo doctor
   ./milimo status
   ./milimo docker up
   ./milimo docker logs
@@ -318,6 +320,12 @@ cmd_install() {
     echo "✅ Installation complete! Start with: ./milimo start"
 }
 
+cmd_doctor() {
+    PY_BIN=$(preferred_python)
+    echo "🩺 Diagnosing with $PY_BIN"
+    PYTHONPATH="$APP_PYTHONPATH:${PYTHONPATH:-}" "$PY_BIN" "$DIR/scripts/doctor.py"
+}
+
 cmd_models() {
     PY_BIN=$(resolve_python)
     "$PY_BIN" -c '
@@ -398,6 +406,9 @@ case "$COMMAND" in
         ;;
     models)
         cmd_models
+        ;;
+    doctor)
+        cmd_doctor
         ;;
     docker)
         cmd_docker "$@"

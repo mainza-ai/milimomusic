@@ -442,7 +442,9 @@ class ImageService:
                     import torch
                     from diffusers import AutoPipelineForText2Image
 
-                    device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+                    from app.core.device import torch_device
+
+                    device = torch_device()
                     dtype = torch.float16 if device in ["mps", "cuda"] else torch.float32
 
                     logger.info(f"Running diffusers text2image with {model_source} on {device}...")

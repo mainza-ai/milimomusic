@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Callable
 from enum import Enum
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 
 class HardwareTier(str, Enum):
@@ -57,6 +57,18 @@ class GeneratedAudioResult(BaseModel):
     truncated: bool = False
     requested_duration_sec: Optional[float] = None
     truncation_reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _source_reflects_fallback(self):
+        """Never report `source="model"` for audio the fallback synth produced.
+
+        `compute_quality()` trusts `source`; a fallback track that still claimed
+        `model` was badged **neural** (2026-12-01 live run). The procedural
+        waveform is DSP output, so say so at the data boundary.
+        """
+        if self.used_fallback_synth and self.source == "model":
+            self.source = "dsp"
+        return self
 
     @property
     def degraded(self) -> bool:

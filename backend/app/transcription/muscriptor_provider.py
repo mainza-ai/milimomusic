@@ -106,7 +106,11 @@ class MuScriptorProvider:
     def _get_model(self) -> TranscriptionModel:
         if self._model is None:
             logger.info("Loading MuScriptor TranscriptionModel ('small' on Apple Silicon MPS / CPU)...")
-            self._model = TranscriptionModel.load_model("small")
+            # Pass the resolved device: MuScriptor's own auto-detection trusts
+            # `mps.is_available()`, which is true even when Metal cannot compile.
+            from app.core.device import torch_device
+
+            self._model = TranscriptionModel.load_model("small", device=torch_device())
             logger.info("MuScriptor TranscriptionModel loaded successfully!")
         return self._model
 

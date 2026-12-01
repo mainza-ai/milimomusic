@@ -63,7 +63,18 @@ _model_load_time = 0.0
 
 
 def _get_best_device() -> str:
-    """Resolve best available hardware accelerator: CUDA -> MPS -> CPU."""
+    """Resolve the device Demucs may use: CUDA -> usable MPS -> CPU.
+
+    `MILIMO_DEVICE` overrides detection, and MPS is only returned when a probe
+    kernel actually ran — a headless session can "have" MPS and abort on the first
+    kernel (`MTLCompilerService` unreachable), which killed the whole process.
+    """
+    try:
+        from app.core.device import torch_device
+
+        return torch_device()
+    except Exception:
+        pass
     try:
         import torch
         if torch.cuda.is_available():
@@ -103,6 +114,56 @@ except Exception:
     pass
 
 
+def _index_separated_stems(
+    output_files: list, out_dir: str, job_id: str
+) -> Dict[str, str]:
+    """Move separator output into `<job>_<stem>.wav` and return serving URLs.
+
+    `audio_separator` returns **bare filenames**; joining only absolute paths with
+    `out_dir` (and leaving bare names relative to the backend cwd) meant the move
+    never happened while the URLs were still advertised — the DAW pointed at files
+    that did not exist. This helper is the single place that resolves and indexes
+    them, and it refuses to advertise a file it could not find.
+    """
+    stems: Dict[str, str] = {}
+    for out_file in output_files:
+        # `audio_separator` returns bare filenames, not absolute paths. Treating
+        # them as paths (relative to the backend cwd) meant `exists()` was false,
+        # the file was never moved, and the DB advertised `<job>_vocals.wav`
+        # URLs that 404'd — real stems existed on disk under model-suffixed
+        # names while the DAW showed silence (2026-12-01).
+        src_path = (
+            out_file if os.path.isabs(str(out_file))
+            else os.path.join(out_dir, os.path.basename(str(out_file)))
+        )
+        base_name = os.path.basename(src_path)
+        stem_key = "other"
+        for candidate in ("vocals", "drums", "bass", "guitar", "piano", "other", "instrumental"):
+            if candidate in base_name.lower():
+                stem_key = candidate
+                break
+        dest_name = f"{job_id}_{stem_key}.wav"
+        dest_path = os.path.join(out_dir, dest_name)
+        if os.path.abspath(src_path) != os.path.abspath(dest_path) and os.path.exists(src_path):
+            os.replace(src_path, dest_path)
+        backend_dest = str(get_repo_root() / "backend" / "generated_audio" / "stems" / dest_name)
+        if os.path.abspath(dest_path) != os.path.abspath(backend_dest) and os.path.exists(dest_path):
+            try:
+                os.makedirs(os.path.dirname(backend_dest), exist_ok=True)
+                shutil.copy2(dest_path, backend_dest)
+            except Exception:
+                pass
+        if not os.path.exists(dest_path):
+            logger.warning(
+                "separator advertised %s but %s was not written; not indexing it",
+                base_name, dest_path,
+            )
+            continue
+        stems[stem_key] = f"/audio/stems/{dest_name}"
+
+    return stems
+
+
 def separate_sources(
     master_wav_path: str,
     out_dir: str = STEM_DIR,
@@ -137,33 +198,21 @@ def separate_sources(
             output_format="WAV",
             model_file_dir=str(get_models_dir("audio_separator"))
         )
+        # `audio_separator` auto-selects MPS on Apple Silicon from
+        # `torch.backends.mps.is_available()` alone, ignoring the caller's device.
+        # On a headless session that aborts the process with MTLCompilerService;
+        # pin the device we actually resolved before the model is loaded.
+        import torch as _torch
+        sep.torch_device = _torch.device(device)
+        if device != "mps":
+            sep.torch_device_mps = None
         _separator_instance = sep
         sep.load_model(model_filename=model_name)
         output_files = sep.separate(master_wav_path)
         load_dur = time.time() - t0
         logger.info(f"audio_separator finished in {load_dur:.1f}s, produced {len(output_files)} stems")
 
-        stems: Dict[str, str] = {}
-        for out_file in output_files:
-            # Map output filename to stem key: e.g. "job_vocals.wav" -> "vocals"
-            base_name = os.path.basename(out_file)
-            stem_key = "other"
-            for candidate in ("vocals", "drums", "bass", "guitar", "piano", "other", "instrumental"):
-                if candidate in base_name.lower():
-                    stem_key = candidate
-                    break
-            dest_name = f"{job_id}_{stem_key}.wav"
-            dest_path = os.path.join(out_dir, dest_name)
-            if out_file != dest_path and os.path.exists(out_file):
-                os.replace(out_file, dest_path)
-            backend_dest = str(get_repo_root() / "backend" / "generated_audio" / "stems" / dest_name)
-            if os.path.abspath(dest_path) != os.path.abspath(backend_dest) and os.path.exists(dest_path):
-                try:
-                    os.makedirs(os.path.dirname(backend_dest), exist_ok=True)
-                    shutil.copy2(dest_path, backend_dest)
-                except Exception:
-                    pass
-            stems[stem_key] = f"/audio/stems/{dest_name}"
+        stems = _index_separated_stems(output_files, out_dir, job_id)
 
         # Name the checkpoint that actually ran, not a fixed marketing label.
         _sid = os.path.splitext(os.path.basename(model_name))[0].replace(".ckpt", "")

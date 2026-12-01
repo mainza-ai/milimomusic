@@ -139,10 +139,10 @@ Without `mlx_audio`, the DSP fallback is used, but separation/transcription stil
 MPS and the process **aborts** at the same service. `/health` is unaffected until a
 generation starts.
 
-**Direction:** an explicit device override (`MILIMO_DEVICE=cpu`) threaded through
-`real_separator`, the transcription path and the providers, plus a `doctor` check that
-reports "GPU present but Metal compiler unreachable". **Not implemented in this pass** —
-it touches several device-selection sites and needs a CPU end-to-end run to verify.
+**Status: mitigated (F10).** `MILIMO_DEVICE` plus a subprocess MPS probe now select CPU
+before any kernel can abort, and `./milimo doctor` names the unreachable compiler. MLX is
+never run on CPU (measured 610 s for 5 s). True MPS verification still requires launching
+from a desktop session; this sandbox cannot reach per-user XPC services.
 
 ### G6 — Environment drift is invisible until a job fails (P1)
 
@@ -165,12 +165,76 @@ Clearing 225 probe rows required direct SQL. A `./milimo queue` (`list`, `cancel
 `retry`) would make this routine and auditable. The boot sweep covers the dangerous case
 (missing/terminal jobs); artefacts whose jobs still exist would still run.
 
-### G8 — Real end-to-end generation is unverified in this environment (P1, blocked)
+### G8 — Real MPS generation is unverified in this sandbox (P1, environment)
 
-Because of G5, no song was produced here. Upload → generate → separate → transcribe → DAW
-must be re-run on a normal desktop session before claiming the pipeline is production-
-verified. The queue/worker path is verified by tests and by the health probe, not by a
-finished track.
+The full workflow now runs end to end here and is verified by
+`scripts/verify_pipeline.py` (audio, four stems, MIDI, MusicXML, manifest, health), but
+generation is the DSP fallback. The MLX/MPS path still needs one run from a desktop
+session to be claimed as verified on Apple Silicon.
+
+## 4b. Second pass — the real pipeline
+
+Startup and the queue were not the only gaps. Driving a real track through the API on
+this machine exposed four more defects, all fixed and re-tested:
+
+### F6 — `audio_separator` ignored the resolved device (P0)
+
+The separator was told `device='cpu'` (Metal unreachable), loaded the RoFormer
+checkpoint, then aborted inside its forward pass with the same
+`MTLCompilerService` error: the library calls `setup_torch_device()` in its constructor
+and selects MPS from `is_available()` alone. **Fix:** pin `sep.torch_device` (and clear
+`torch_device_mps` when not using MPS) before `load_model`.
+`backend/app/transcription/real_separator.py`.
+
+### F7 — Real stems existed but the database pointed at files that did not (P0)
+
+`audio_separator` returns **bare filenames**. The indexer treated them as paths relative
+to the backend cwd, so `os.path.exists()` was false, the files were never renamed, and
+`stems_json` advertised `<job>_vocals.wav` URLs that 404'd. The DAW played silence while
+the UI claimed four stems. **Fix:** resolve bare names against `out_dir`, move them,
+copy to the mirrored directory, and **refuse to advertise a file that is not there**.
+Extracted as `_index_separated_stems()` and covered by two tests.
+
+### F8 — Fallback audio was badged **neural** (P0, honesty)
+
+`GeneratedAudioResult.source` defaulted to `"model"` even when
+`used_fallback_synth=True`, and `compute_quality()` trusts `source`. A live job reported
+`quality: neural` for a procedural waveform. **Fix:** a model validator rewrites the
+source to `"dsp"` whenever the fallback produced the audio; the job now reports
+`quality: degraded` with the reason.
+
+### F9 — The manifest listed `stems_source` as a missing artifact (P2)
+
+`stems_json` mixes URLs with metadata; the manifest loop emitted
+`stem:stems_source present:false`. **Fix:** only path-valued stem keys become artifacts.
+
+### F10 — No device fallback, so a broken Metal session killed the process (P0)
+
+There was no way to select CPU and no check that an MPS kernel could compile. **Fix:**
+`app/core/device.py` adds `MILIMO_DEVICE=cpu|cuda|mps`, a one-time **subprocess** MPS
+probe (an abort kills the child, not the API), and a shared `torch_device()` used by
+separation, transcription and image generation. MLX is **never** run on CPU: a measured
+5 s clip took 610 s on CPU versus seconds on MPS, so the honest fallback is the
+procedural synth with `dsp` provenance, not a 10-minute-per-clip lie.
+
+### Real end-to-end evidence (this machine)
+
+`scripts/verify_pipeline.py` submits a real job and inspects the bytes:
+
+```
+PASS  b5e497db… — audio, stems, MIDI, MusicXML, manifest, health
+  audio 8.00 s, 44.1 kHz stereo, rms 0.159, Range 206 bytes 0-1023/1411244
+  stems vocals/drums/bass/other: 200, non-silent, four distinct SHA-256
+  notes 99 · MIDI 99 note_on / 9.78 s · MusicXML 75 notes / 2 parts
+  quality degraded (dsp), manifest agrees, no stem metadata artifact
+  /health ok · worker running · queue 0
+```
+
+Generation used the DSP fallback **because this agent session cannot reach
+`MTLCompilerService`** (`launchctl` itself fails with the same XPC error). Separation
+(RoFormer/Demucs) and MuScriptor transcription ran for real on CPU. On a normal macOS
+desktop session the probe passes and MLX uses MPS; `./milimo doctor` states which mode
+is active.
 
 ## 5. Revalidation of the 2026-08 report
 

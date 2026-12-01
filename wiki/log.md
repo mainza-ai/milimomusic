@@ -3442,3 +3442,30 @@ repaired (sqlmodel/alembic/mako) so migrations run and MLX is selected on a norm
 
 Verification: **807 backend tests** (7 new worker/queue/health tests), ruff clean, API
 parity 188/192, `/health` reports `worker.running=true`.
+
+## [2026-12-01] fix | Real pipeline: device, stems, provenance, doctor
+
+Driving a real track through the API (not mocks) exposed four more defects:
+
+- **`audio_separator` ignored the resolved device.** It selects MPS in its constructor from
+  `is_available()` alone, so CPU separation still aborted on `MTLCompilerService`. The
+  separator's `torch_device` is now pinned before loading.
+- **Stems were advertised but missing.** Separator output arrives as bare filenames; the
+  indexer resolved them against the backend cwd, never moved them, and wrote
+  `<job>_vocals.wav` URLs that 404'd. A shared indexer now resolves against `out_dir`,
+  moves/copies, and refuses to advertise a file that is not there.
+- **Fallback audio was badged `neural`.** `GeneratedAudioResult.source` stayed `model`
+  when `used_fallback_synth` was true; the validator now reports `dsp`.
+- **The manifest listed `stems_source` as a missing artifact.** Only path-valued stem keys
+  are artifacts now.
+
+Added `core/device.py` with `MILIMO_DEVICE=cpu|cuda|mps` and a subprocess MPS kernel
+probe, so an unreachable Metal compiler cannot abort the process. MLX is never run on
+CPU (measured 610 s for a 5 s clip). Added `./milimo doctor` and
+`scripts/verify_pipeline.py` — a real end-to-end check that inspects the bytes over HTTP.
+
+Verified: `verify_pipeline.py` PASS on this machine — 8.00 s stereo audio, four distinct
+non-silent stems, 99 MIDI notes, 75 MusicXML notes, Range 206, manifest/quality agree,
+worker running, queue 0. Generation is the DSP fallback because this agent session cannot
+reach `MTLCompilerService`; separation and transcription ran on CPU. **815 backend tests**
+pass (8 new), ruff clean.

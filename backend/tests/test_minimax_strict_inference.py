@@ -9,6 +9,7 @@ async def test_minimax_strict_inference_raises_when_real_inference_fails(monkeyp
     provider = MiniMaxMusic3Provider()
 
     with patch("app.providers.minimax_provider._MLX_AUDIO_AVAILABLE", True), \
+         patch("app.core.device.mps_usable", return_value=True), \
          patch("os.path.isdir", return_value=True), \
          patch("app.providers.minimax_provider.run_real_minimax_inference", side_effect=RuntimeError("VRAM Allocation Failed")):
         with pytest.raises(RuntimeError) as exc_info:

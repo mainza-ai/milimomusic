@@ -535,9 +535,25 @@ class GenerateAndTranscribePipeline:
 
             _abort_if_terminal(engine, job_id, cancel_event, stage="finalize")
 
-            # Auto-generate album artwork if enabled and no manual cover is set
+            # Auto-generate album artwork if enabled and no manual cover is set.
+            # On CPU a 9B diffusion model is not a background step, it is a hang:
+            # skip it honestly (the job records why) and leave manual covers to
+            # the user.
             should_auto_cover = getattr(req, "auto_generate_cover", True)
             final_cover_path = getattr(req, "cover_image_path", None)
+            if should_auto_cover and not final_cover_path:
+                try:
+                    from app.core.device import torch_device
+
+                    if torch_device() == "cpu":
+                        should_auto_cover = False
+                        logger.info(
+                            "Auto-cover skipped for %s: running on CPU "
+                            "(set MILIMO_DEVICE or generate a cover explicitly).",
+                            job_id_str,
+                        )
+                except Exception:
+                    pass
             if should_auto_cover and not final_cover_path:
                 try:
                     from app.services.image_service import image_service

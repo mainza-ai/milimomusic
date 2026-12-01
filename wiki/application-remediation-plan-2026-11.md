@@ -39,10 +39,10 @@ re-verification (§Corrections) and 9 are deferred with reasons below.** Phase 7
 | **10 — Memory** | 🟡 **11/12** | added 2026-11-18 from the [Memory Management Audit](memory-management-audit-2026-11.md); footprint telemetry, MLX/MPS caps, bounded pipeline cache, budgeted agent history, WAL limit and one release path shipped |
 | **9 — Performance** | 🟡 **8/12** | added 2026-11-18 from the [Performance Audit](performance-audit-2026-11.md); ETag/304 + catalogue memo + boot warm, thread cap, compression decision, lazy LLM SDKs, measured encoder choice, benchmark harness and parallel normalisation shipped |
 | **8 — Capability upgrades** | 🟡 **11/19** + 1 partial | added 2026-11-18 from the [Video Capability Landscape](video-capability-landscape-2026-11.md); verifier/reshoot, character library, external avatar tiers, licence gate, capability matrix, viseme timing, stall sweeper shipped — the weight-dependent adoptions are gated on smoke tests |
-| **11 — Runtime reliability** | 🟢 **5/8** | added 2026-12-01 from the [Production Gaps Revalidation](production-gaps-revalidation-2026-12.md); worker isolation, UUID coercion, boot queue sweep and health liveness shipped — headless device override, doctor and queue CLI remain |
+| **11 — Runtime reliability** | 🟢 **11/12** | added 2026-12-01 from the [Production Gaps Revalidation](production-gaps-revalidation-2026-12.md); worker isolation, UUID coercion, boot sweep, health liveness, device/MPS probe, doctor, real end-to-end verifier, separator pinning, stem indexing and provenance honesty shipped — queue CLI remains |
 | **7 — Music video production** | ✅ **29/29** | added 2026-11-18 from the [Music Video Pipeline Audit](music-video-pipeline-audit-2026-11.md); implemented and verified the same day, plus follow-ups 7.26–7.29 (consistency, lip-sync registry, render reconciliation, chain scope) |
 
-**Verification (2026-12-01, after the runtime-reliability pass):** backend `807 passed,
+**Verification (2026-12-01, after the real-pipeline pass):** backend `815 passed,
 2 skipped, 3 deselected` (0 failures); frontend `38 vitest tests`;
 `tsc -b` + `vite build` green (entry 588 kB / 163 kB gz); `ruff` bug-class gate
 clean; API parity 188 routes / 192 client calls; Alembic at `0009`.
@@ -484,12 +484,12 @@ live audit found the server reporting `ok` while the generation lane was dead: o
 orphaned queue row killed the worker, and the pipeline rejected the worker's hyphenated
 job ids. Startup/UI health is not pipeline health.
 
-> **Status: 5/8.** Shipped: per-task isolation + orphan-safe lookup (11.1), UUID coercion
-> at the pipeline boundary (11.2), boot sweep of queued tasks whose job is gone/terminal
-> (11.3), `/health` worker liveness with a 503 when the lane is dead and a backlog exists
-> (11.4), and regression tests for each. Remaining: queue CLI (11.5), headless/CPU device
-> override + Metal check (11.6), `doctor` (11.7) and a live end-to-end run on a GPU-capable
-> session (11.8).
+> **Status: 11/12.** Shipped: per-task isolation + orphan-safe lookup (11.1), UUID coercion
+> (11.2), boot queue sweep (11.3), `/health` worker liveness (11.4), device override + MPS
+> probe (11.6), `doctor` (11.7), a real end-to-end run (11.8, DSP generation on this
+> headless session; MPS pending a desktop run), separator device pinning (11.9), stem
+> indexing (11.10), provenance honesty (11.11) and manifest hygiene (11.12). Remaining:
+> the queue CLI (11.5).
 
 | ID | Task | Files | Acceptance |
 |---|---|---|---|
@@ -498,16 +498,22 @@ job ids. Startup/UI health is not pipeline health.
 | ✅ 11.3 | **Boot queue sweep.** Close queued music tasks whose job is missing or terminal (bounded), before the worker starts. | `core/worker.py` | 226 stale rows do not get handed to the lane after a restart |
 | ✅ 11.4 | **Health liveness.** `/health` reports worker `running`/`current_task`/`last_poll_age_s` and degrades (503) when the lane is dead with a backlog. | `main.py` | A dead lane is visible without reading the log |
 | 11.5 | **Queue operator surface.** `./milimo queue list`, `cancel --stale`, `retry`; show prompt/title/age, require explicit confirmation for deletes. | `milimo`, `core/task_queue.py` | Probe residue can be cleared without SQL |
-| 11.6 | **Headless device override.** `MILIMO_DEVICE=cpu` threaded through separator, transcription and providers, plus a Metal compiler probe. | `transcription/real_separator.py`, `core/hardware_*`, providers | Generation completes on a machine where `MTLCompilerService` is unreachable |
-| 11.7 | **`./milimo doctor`.** Interpreter + requirements, `mlx_audio`, weights, DB at head, disk floor, port, device/Metal availability. | `milimo` | One command explains why a job would fail before it fails |
-| 11.8 | **Live end-to-end revalidation.** Generate → separate → transcribe → MIDI/MusicXML → DAW on a GPU-capable desktop session, with timings. | — | A finished track with provenance, not just a green health check |
+| ✅ 11.6 | **Device override + MPS probe.** `MILIMO_DEVICE=cpu|cuda|mps`; a subprocess MPS kernel probe so an unreachable Metal compiler cannot abort the API; shared by separation, transcription and image generation. MLX is never run on CPU. | `core/device.py`, separator, providers, image service | On macOS with working Metal the app selects MPS; when unreachable it uses CPU and records honest `dsp` provenance |
+| ✅ 11.7 | **`./milimo doctor`.** Interpreter + `sqlmodel`, app import, submodule, torch/MLX/`mlx-audio`, device and Metal probe, cached weights, Alembic revision, FFmpeg, disk, server/worker/queue. | `scripts/doctor.py`, `milimo` | One command explains why a job would fail before it fails; exits non-zero only for blocking issues |
+| ✅ 11.8 | **Live end-to-end revalidation.** `scripts/verify_pipeline.py` submits a real track and inspects bytes: duration, non-silence, four distinct stems, MIDI notes, MusicXML, Range 206, manifest, health. | `scripts/verify_pipeline.py` | `PASS` on this machine: 8 s audio, 4 stems, 99 notes, 75 MusicXML notes, quality `degraded` (DSP) |
+| ✅ 11.9 | **Separator device pinning.** `audio_separator` auto-selects MPS; pin its `torch_device` to the resolved device before loading. | `transcription/real_separator.py` | Separation completes on CPU when Metal is unreachable instead of aborting the process |
+| ✅ 11.10 | **Stem indexing truth.** Resolve bare separator filenames against `out_dir`, move/copy them, and never advertise a missing file. | `transcription/real_separator.py` | `stems_json` URLs resolve to real, non-silent stems |
+| ✅ 11.11 | **Fallback provenance honesty.** `source` becomes `dsp` whenever the procedural fallback produced the audio. | `providers/base.py` | A fallback track can never be badged `neural` |
+| ✅ 11.12 | **Manifest artifact hygiene.** Only path-valued stem keys become artifacts. | `core/artifact_manifest.py` | No `stem:stems_source present:false` entries |
 
 ### Phase 11 exit criteria
 
 - A dead or stalled generation lane is impossible to miss (`/health` degrades).
 - No single task can stop the queue; no queued task can outlive its job.
-- A headless/SSH install either generates on CPU or says exactly what is missing.
-- The full track workflow has been run end to end on real hardware.
+- A headless/SSH install either generates on CPU or says exactly what is missing, and
+  `./milimo doctor` states which mode is active.
+- The full track workflow has been verified end to end by `scripts/verify_pipeline.py`
+  (DSP generation on this session; MPS pending a desktop launch).
 
 ## Decisions — closed (D1–D6)
 

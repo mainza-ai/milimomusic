@@ -81,7 +81,25 @@ Confirm it is visible to the interpreter the launcher will use:
 python -c "import mlx.core, mlx_audio; print('mlx ok')"
 ```
 
-## 3. Start
+> **MPS is used, never MLX-on-CPU.** MLX inference on CPU is roughly two orders of
+> magnitude slower (measured: 610 s for a 5 s clip on an M3 Max), so the platform does
+> not do it. If Metal cannot be reached, generation records `dsp` provenance and uses the
+> procedural fallback instead of pretending to be neural. On macOS, launch from Terminal
+> or your desktop session — a restricted/headless process cannot reach
+> `MTLCompilerService`, and no code change can fix that from inside it.
+
+## 3. Diagnose (optional but recommended)
+
+```bash
+./milimo doctor
+```
+
+Reports the interpreter and its `sqlmodel`, whether `app.main` imports, the submodule,
+torch/MLX/`mlx-audio`, the selected device and whether a Metal kernel can actually run,
+cached weights, the database revision, FFmpeg, free disk and the running server. It exits
+non-zero only for a blocking issue.
+
+## 4. Start
 
 ```bash
 ./milimo start
@@ -144,7 +162,7 @@ MILIMO_HOST=0.0.0.0 MILIMO_ALLOW_ANONYMOUS=1 ./milimo start
 Adds the Vite dev server on `5173` for HMR. The backend still serves the built SPA on
 `8000`; use `5173` while editing the UI.
 
-## 4. Verify
+## 5. Verify
 
 ```bash
 # Health: must be 200 with "status":"ok"
@@ -160,6 +178,14 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/docs
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/openapi.json
 ```
 
+Prove the whole pipeline with a real track — submit, wait, then fetch and inspect every
+artifact (duration, non-silence, distinct stems, MIDI notes, MusicXML, Range support,
+manifest verdict, worker health). No mocks:
+
+```bash
+python scripts/verify_pipeline.py --duration-ms 8000
+```
+
 Verified output on macOS with Python 3.12 and a built frontend:
 
 ```
@@ -170,7 +196,7 @@ Verified output on macOS with Python 3.12 and a built frontend:
 /openapi.json           200 application/json
 ```
 
-## 5. Operate
+## 6. Operate
 
 ```bash
 ./milimo status     # PID, port, /health, active engine
@@ -183,7 +209,7 @@ tail -f .milimo/logs/backend.log
 
 PIDs and logs live in `.milimo/` (git-ignored).
 
-## 6. Docker instead
+## 7. Docker instead
 
 ```bash
 chmod +x docker-start.sh
@@ -196,7 +222,7 @@ Then verify the same way: `curl -f http://localhost:8000/health` and open
 http://localhost:8000. The container builds the SPA itself, so no local Node install is
 needed.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -207,6 +233,8 @@ needed.
 | `Port 8000 is still busy` | another server owns the port | stop it, or `MILIMO_PORT=8001 ./milimo start` |
 | Blank page or stale UI | `frontend/dist` missing/old | `./milimo build`, then restart |
 | `mlx-audio not available` warning | MLX audio package missing | install it for native generation (see §2); the app still starts |
+| Generation completes with `quality: degraded` and "Metal unavailable" | this process cannot reach `MTLCompilerService` (headless/SSH/sandbox) | launch from Terminal/your desktop session; check `./milimo doctor`. MPS is used when reachable, never MLX-on-CPU |
+| `MILIMO_DEVICE=mps` set but jobs still use CPU | MPS kernel probe failed | remove the override to let the probe decide, or run `./milimo doctor` to see the Metal error |
 | Backend exits immediately | real traceback | `tail -50 .milimo/logs/backend.log` — the launcher prints it too |
 
 For performance and memory knobs, see [`OPERATIONS.md`](OPERATIONS.md). For the video

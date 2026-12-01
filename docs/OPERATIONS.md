@@ -126,6 +126,25 @@ bug. Give it a few minutes of uptime before trusting the verdict.
 
 ---
 
+## 4b. Device selection and the Metal probe
+
+`MILIMO_DEVICE=cpu|cuda|mps` pins the accelerator; unset means detect. Detection is not
+`torch.backends.mps.is_available()` alone: a headless/SSH/sandboxed session can have MPS
+compiled in and still abort the whole interpreter on the first kernel
+(`Unable to reach MTLCompilerService`), which no `try/except` can catch. The platform
+therefore runs a **subprocess probe** (`ones(64) + ones(64)` on MPS) once:
+
+- probe passes → macOS uses **MPS** (MLX inference is GPU-only by design);
+- probe fails → logs the reason once, selects CPU, and generation records honest
+  `dsp` provenance instead of claiming neural output.
+
+The resolved device is shared by source separation, MuScriptor transcription and image
+generation. `audio_separator` is explicitly pinned to it because that library auto-selects
+MPS from `is_available()` and ignores the caller.
+
+`./milimo doctor` reports the selected device and the Metal error; launch from a desktop
+session to use the GPU. MLX on CPU is **not** a fallback: measured 610 s for a 5 s clip.
+
 ## 5. Database upkeep
 
 - WAL with `synchronous=NORMAL` and a 64 MiB `journal_size_limit`.

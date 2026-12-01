@@ -438,7 +438,19 @@ Then open [**http://localhost:8000**](http://localhost:8000) for the studio and
 [**http://localhost:8000/docs**](http://localhost:8000/docs) for the API. `./milimo status`
 reports the PID, health and active engine; `./milimo stop` shuts down cleanly.
 
-Troubleshooting (stale `sqlmodel`, empty submodules, busy port, blank SPA):
+If startup or generation misbehaves, run the doctor before guessing:
+
+```bash
+./milimo doctor
+```
+
+and prove the whole pipeline with a real track (no mocks):
+
+```bash
+python scripts/verify_pipeline.py --duration-ms 8000
+```
+
+Troubleshooting (stale `sqlmodel`, empty submodules, busy port, blank SPA, Metal/MPS):
 [`docs/STARTUP.md`](docs/STARTUP.md#7-troubleshooting).
 
 ## 🔧 Operations
@@ -505,6 +517,7 @@ The backend enforces an instance lock to prevent GPU and database contention:
 | `MILIMO_INTERP_MODE` | `mci` | Frame interpolation quality: `mci` (motion-compensated) or `blend` (fast) |
 | `MILIMO_RIFE_CMD` | unset | External RIFE binary for neural frame interpolation |
 | `MILIMO_VIDEO_ENCODER` | unset (measured) | Pin `x264`, `videotoolbox` or `nvenc`; unset benchmarks at runtime (x264 measured 0.21 s vs VideoToolbox 0.31 s per 1 s of 1080p) |
+| `MILIMO_DEVICE` | unset (auto) | Pin `cpu`, `cuda` or `mps`. Auto probes MPS with a real Metal kernel; macOS uses MPS, never MLX-on-CPU |
 
 #### Memory & telemetry
 | Variable | Default | Purpose |

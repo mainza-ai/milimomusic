@@ -124,7 +124,13 @@ def build_manifest(
 
     if isinstance(stem_sources, dict):
         for name, path in stem_sources.items():
-            if isinstance(path, str) and name not in ("instrument_programs", "sources_available", "default_source"):
+            # `stems_json` mixes artifact paths with metadata (`stems_source`,
+            # counts, program maps). Only real paths belong in the artifact list;
+            # a metadata string used to appear as `stem:stems_source present:false`.
+            if isinstance(path, str) and name not in (
+                "stems_source", "instrument_programs", "sources_available",
+                "default_source", "stem_count",
+            ):
                 entry = _artifact(path, f"stem:{name}")
                 if entry:
                     artifacts.append(entry)

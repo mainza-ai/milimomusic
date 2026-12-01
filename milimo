@@ -13,24 +13,81 @@ mkdir -p "$PID_DIR" "$LOG_DIR"
 BACKEND_PID_FILE="$PID_DIR/backend.pid"
 FRONTEND_PID_FILE="$PID_DIR/frontend.pid"
 
-# Resolve Python environment
-resolve_python() {
-    if [ -n "$VIRTUAL_ENV" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+# Import roots every entry point needs. Keep this in one place: the launcher,
+# the model inspector and the interpreter probe must agree on it.
+APP_PYTHONPATH="$DIR/backend:$DIR/muscriptor:$DIR/heartlib:$DIR/mulacover/src:$DIR/mulacover"
+
+# Interpreters to try, best first. Nothing here is trusted yet: an environment
+# can exist and still be unusable (a stale SQLModel fails on `Field(ondelete=...)`),
+# so each candidate must prove it can import the app before it is chosen.
+# `MILIMO_PYTHON` is the explicit override and is validated, never silently replaced.
+python_candidates() {
+    if [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
         echo "$VIRTUAL_ENV/bin/python"
-    elif [ -x "/opt/miniconda3/envs/milimomusic/bin/python" ]; then
-        echo "/opt/miniconda3/envs/milimomusic/bin/python"
-    elif command -v conda &>/dev/null && conda info --envs 2>/dev/null | grep -q "milimomusic"; then
-        CONDA_PREFIX=$(conda info --envs 2>/dev/null | grep "milimomusic" | awk '{print $NF}')
-        if [ -x "$CONDA_PREFIX/bin/python" ]; then
-            echo "$CONDA_PREFIX/bin/python"
-            return
-        fi
-        echo "python3"
-    elif command -v python3 &>/dev/null; then
-        echo "python3"
-    else
-        echo "python"
     fi
+    if [ -x "/opt/miniconda3/envs/milimomusic/bin/python" ]; then
+        echo "/opt/miniconda3/envs/milimomusic/bin/python"
+    fi
+    if command -v conda >/dev/null 2>&1; then
+        CONDA_PREFIX=$(conda info --envs 2>/dev/null | awk '$1=="milimomusic" {print $NF}')
+        if [ -n "$CONDA_PREFIX" ] && [ -x "$CONDA_PREFIX/bin/python" ]; then
+            echo "$CONDA_PREFIX/bin/python"
+        fi
+    fi
+    command -v python3 2>/dev/null || true
+    command -v python 2>/dev/null || true
+}
+
+# True only when this interpreter can actually import the application.
+python_can_boot() {
+    local py="$1"
+    if [ -z "$py" ]; then
+        return 1
+    fi
+    if ! command -v "$py" >/dev/null 2>&1 && [ ! -x "$py" ]; then
+        return 1
+    fi
+    PYTHONPATH="$APP_PYTHONPATH:${PYTHONPATH:-}" "$py" -c "import app.main" >/dev/null 2>&1
+}
+
+# Installation targets the preferred interpreter even when it is currently broken:
+# repairing that environment is the whole point of `./milimo install`.
+preferred_python() {
+    local cand
+    while IFS= read -r cand; do
+        if [ -n "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done < <(python_candidates | awk '!seen[$0]++')
+    echo "python3"
+}
+
+resolve_python() {
+    local cand
+
+    if [ -n "${MILIMO_PYTHON:-}" ]; then
+        if python_can_boot "$MILIMO_PYTHON"; then
+            echo "$MILIMO_PYTHON"
+            return 0
+        fi
+        echo "❌ MILIMO_PYTHON=$MILIMO_PYTHON cannot import app.main." >&2
+        echo "   Run ./milimo install, or point MILIMO_PYTHON at a Python that" >&2
+        echo "   satisfies backend/requirements.txt." >&2
+        return 1
+    fi
+
+    while IFS= read -r cand; do
+        if python_can_boot "$cand"; then
+            echo "$cand"
+            return 0
+        fi
+        echo "   ⚠️  Skipping $cand (cannot import app.main — stale environment?)" >&2
+    done < <(python_candidates | awk '!seen[$0]++')
+
+    echo "❌ No Python interpreter can import app.main." >&2
+    echo "   Run ./milimo install, or set MILIMO_PYTHON=/path/to/python." >&2
+    return 1
 }
 
 cmd_help() {
@@ -66,6 +123,15 @@ cmd_build() {
 }
 
 cmd_status() {
+    # Status must probe the port/host the launcher actually used, not a hardcoded
+    # 8000: `MILIMO_PORT=8001 ./milimo start` used to report a healthy server as
+    # offline because the check looked at the wrong port.
+    STATUS_PORT="${MILIMO_PORT:-${PORT:-8000}}"
+    STATUS_HOST="${MILIMO_HOST:-${HOST:-127.0.0.1}}"
+    case "$STATUS_HOST" in
+        0.0.0.0|::|"") STATUS_HOST="127.0.0.1" ;;
+    esac
+
     echo "========================================================"
     echo "           MILIMO MUSIC SERVICE STATUS                  "
     echo "========================================================"
@@ -75,9 +141,9 @@ cmd_status() {
         echo "🟢 Backend:  RUNNING (PID: $(cat "$BACKEND_PID_FILE"))"
     else
         # Check port 8000
-        if lsof -i :8000 >/dev/null 2>&1; then
-            P8000_PID=$(lsof -ti :8000 | head -1)
-            echo "🟢 Backend:  RUNNING on port 8000 (PID: $P8000_PID)"
+        if lsof -i :"$STATUS_PORT" >/dev/null 2>&1; then
+            P8000_PID=$(lsof -ti :"$STATUS_PORT" | head -1)
+            echo "🟢 Backend:  RUNNING on port $STATUS_PORT (PID: $P8000_PID)"
         else
             echo "🔴 Backend:  STOPPED"
         fi
@@ -97,16 +163,16 @@ cmd_status() {
 
     # Health & Active Model probe
     echo "--------------------------------------------------------"
-    if curl -s -f http://localhost:8000/health >/dev/null 2>&1; then
-        HEALTH_JSON=$(curl -s http://localhost:8000/health)
+    if curl -s -f "http://$STATUS_HOST:$STATUS_PORT/health" >/dev/null 2>&1; then
+        HEALTH_JSON=$(curl -s "http://$STATUS_HOST:$STATUS_PORT/health")
         echo "⚡ API Health: OK"
         echo "   Provider: $(echo "$HEALTH_JSON" | grep -o '"display_name":"[^"]*' | cut -d'"' -f4)"
     else
-        echo "⚠️ API Health: Offline (http://localhost:8000/health unreachable)"
+        echo "⚠️ API Health: Offline (http://$STATUS_HOST:$STATUS_PORT/health unreachable)"
     fi
 
-    if curl -s -f http://localhost:8000/models/active >/dev/null 2>&1; then
-        ACTIVE_JSON=$(curl -s http://localhost:8000/models/active)
+    if curl -s -f "http://$STATUS_HOST:$STATUS_PORT/models/active" >/dev/null 2>&1; then
+        ACTIVE_JSON=$(curl -s "http://$STATUS_HOST:$STATUS_PORT/models/active")
         MODEL_NAME=$(echo "$ACTIVE_JSON" | grep -o '"name":"[^"]*' | head -1 | cut -d'"' -f4)
         echo "🎵 Active Audio Engine: ${MODEL_NAME:-MiniMax Music 3}"
     fi
@@ -114,6 +180,7 @@ cmd_status() {
 }
 
 cmd_stop() {
+    STOP_PORT="${MILIMO_PORT:-${PORT:-8000}}"
     echo "🛑 Stopping Milimo Music services..."
 
     if [ -f "$BACKEND_PID_FILE" ]; then
@@ -134,17 +201,17 @@ cmd_stop() {
         rm -f "$FRONTEND_PID_FILE"
     fi
 
-    # Gracefully kill the backend we started (recorded PID only — never a
-    # stranger's dev server that happens to own port 8000).
-    if [ -f "$BACKEND_PID_FILE" ]; then
-        PID=$(cat "$BACKEND_PID_FILE")
-        if kill -0 "$PID" 2>/dev/null; then
-            kill "$PID" 2>/dev/null || true
+    # Give the port a moment to be released before calling it somebody else's.
+    # Reporting "still busy (not started by Milimo)" one millisecond after killing
+    # our own process was a false alarm on every stop.
+    for _ in $(seq 1 20); do
+        if ! lsof -ti :"$STOP_PORT" >/dev/null 2>&1; then
+            break
         fi
-        rm -f "$BACKEND_PID_FILE"
-    fi
-    if lsof -ti :8000 >/dev/null 2>&1; then
-        echo "   ⚠️  Port 8000 is still busy (not started by Milimo) — leaving it alone."
+        sleep 0.25
+    done
+    if lsof -ti :"$STOP_PORT" >/dev/null 2>&1; then
+        echo "   ⚠️  Port $STOP_PORT is still busy (not started by Milimo) — leaving it alone."
     fi
 
     echo "✅ All services stopped."
@@ -160,7 +227,7 @@ cmd_start() {
         cmd_build
     fi
 
-    export PYTHONPATH="$DIR/backend:$DIR/muscriptor:$DIR/heartlib:$DIR/mulacover/src:$DIR/mulacover:${PYTHONPATH:-}"
+    export PYTHONPATH="$APP_PYTHONPATH:${PYTHONPATH:-}"
 
     # Bind loopback by default. LAN exposure is an explicit opt-in and requires
     # a token, because the API can spend GPU time and write to disk.
@@ -178,20 +245,50 @@ cmd_start() {
     esac
 
     # Start Backend
-    nohup "$PY_BIN" -m uvicorn app.main:app --host "$HOST" --port "$PORT" > "$LOG_DIR/backend.log" 2>&1 &
+    # A HUP-ignoring subshell, not `nohup`: on macOS nohup aborts with "can't
+    # detach from console" when the CLI has no controlling terminal (CI, cron,
+    # editor tasks), and with `set -e` the launcher then reports a backend that
+    # was never started. The ignored signal survives `exec`.
+    (
+        trap '' HUP
+        exec "$PY_BIN" -m uvicorn app.main:app --host "$HOST" --port "$PORT"
+    ) < /dev/null > "$LOG_DIR/backend.log" 2>&1 &
     echo $! > "$BACKEND_PID_FILE"
     echo "   Backend started on $HOST:$PORT (PID $(cat "$BACKEND_PID_FILE")), logging to $LOG_DIR/backend.log"
 
     # Start Frontend dev server if requested with --dev
     if [[ "$*" == *"--dev"* ]]; then
         cd "$DIR/frontend"
-        nohup npm run dev -- --host "$HOST" < /dev/null > "$LOG_DIR/frontend.log" 2>&1 &
+        (
+            trap '' HUP
+            exec npm run dev -- --host "$HOST"
+        ) < /dev/null > "$LOG_DIR/frontend.log" 2>&1 &
         echo $! > "$FRONTEND_PID_FILE"
         echo "   Frontend dev server started (PID $(cat "$FRONTEND_PID_FILE")), logging to $LOG_DIR/frontend.log"
     fi
 
-    echo "⏳ Waiting for service startup..."
-    sleep 2
+    # Poll the real health endpoint instead of guessing with a fixed sleep: boot is
+    # ~4 s on a warm disk and slower on a cold one, and a green status that is not
+    # yet true is worse than no status.
+    echo "⏳ Waiting for http://127.0.0.1:$PORT/health ..."
+    STARTED=0
+    for _ in $(seq 1 45); do
+        if curl -s -f "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+            STARTED=1
+            echo "   ✅ Backend healthy"
+            break
+        fi
+        if ! kill -0 "$(cat "$BACKEND_PID_FILE")" 2>/dev/null; then
+            echo "   ❌ Backend exited during startup. Last log lines:"
+            tail -25 "$LOG_DIR/backend.log" 2>/dev/null || true
+            return 1
+        fi
+        sleep 1
+    done
+    if [ "$STARTED" -ne 1 ]; then
+        echo "   ❌ Backend did not answer /health within 45s. See $LOG_DIR/backend.log" >&2
+        return 1
+    fi
     cmd_status
 }
 
@@ -203,7 +300,7 @@ cmd_restart() {
 
 cmd_install() {
     echo "📦 Installing Milimo Music dependencies..."
-    PY_BIN=$(resolve_python)
+    PY_BIN=$(preferred_python)
     echo "Python interpreter: $PY_BIN"
 
     echo "1. Installing backend Python requirements..."

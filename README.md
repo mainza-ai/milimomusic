@@ -306,6 +306,10 @@ Milimo Music is a high-performance neural workstation designed to scale from loc
 
 ## 🚀 Quickstart
 
+> **Verified launch path:** [`docs/STARTUP.md`](docs/STARTUP.md) is the tested, step-by-step
+> guide (prerequisites, install, interpreter selection, verification, stop, troubleshooting).
+> The short version is below.
+
 ### 🐳 Option 1: Turnkey Docker Deployment (Recommended for Production & Cloud)
 
 Milimo Music includes a production multi-stage [`Dockerfile`](Dockerfile) and unified [`docker-compose.yml`](docker-compose.yml) that packages the Python 3.11 backend, DSP audio binaries (`ffmpeg`, `libsndfile1`), and the compiled React 19 SPA into a single unified container running on port `8000`.
@@ -356,9 +360,9 @@ All generated audio, stems, database records, and downloaded model weights are p
 ### 💻 Option 2: Local Native Setup (Recommended for Apple Silicon M1–M4 Native MLX)
 
 #### Prerequisites
-- **Python 3.10–3.12** (Recommended: Python 3.12 via Conda / Homebrew / pyenv)
+- **Python 3.10–3.12** (3.12 verified); any interpreter you control works — Conda optional
 - **Node.js ≥ 20.19** & npm (Vite 7 requirement)
-- **FFmpeg 6.0+** with `libsndfile1` and `fluidsynth`
+- **FFmpeg 6.0+** with `libsndfile` and `fluidsynth`
 - **Hardware**: macOS with Apple Silicon (M1/M2/M3/M4) or Linux/Windows with CUDA GPU
 
 #### 1. Clone Repository & Setup Environment
@@ -367,51 +371,75 @@ All generated audio, stems, database records, and downloaded model weights are p
 git clone --recurse-submodules https://github.com/mainza-ai/milimomusic.git
 cd milimomusic
 
+# Only if you cloned without --recurse-submodules:
+git submodule update --init --recursive
+
+# Optional but recommended on macOS:
 conda create -n milimomusic python=3.12 -y
 conda activate milimomusic
 ```
 
-#### 2. One-Command Automated Installation (Backend, Neural Modules & Frontend)
+> The `muscriptor` submodule is **required** — the backend imports it at startup. An empty
+> submodule fails with `ModuleNotFoundError: No module named 'muscriptor'`.
 
-You can install all dependencies and build the production frontend in a single step using the bundled CLI:
+#### 2. One-Command Installation (Backend, Neural Modules & Frontend)
 
 ```bash
 chmod +x milimo
 ./milimo install
 ```
 
+Installs `backend/requirements.txt`, the editable `mulacover` package, frontend npm
+dependencies, and builds `frontend/dist` (the SPA the backend serves).
+
 *(Manual Step-by-Step Alternative)*:
 ```bash
-# Backend dependencies and editable packages
-pip install --upgrade pip uv
-uv pip install -r backend/requirements.txt
-uv pip install -e mulacover
+python -m pip install --upgrade pip
+python -m pip install -r backend/requirements.txt
+python -m pip install -e mulacover
 
-# Frontend dependencies and production build
-cd frontend && npm install && npm run build && cd ..
+cd frontend && npm ci && npm run build && cd ..
 ```
 
-#### 3. Launching Services
+#### 3. Launch
 
 **Production Unified Single-Process Mode (Port 8000)**:
 ```bash
 ./milimo start
 ```
-> Starts the backend serving the compiled DAW SPA at [**http://localhost:8000**](http://localhost:8000). Inspect health and status anytime with `./milimo status`. Stop services with `./milimo stop`.
+> The launcher picks an interpreter that can **actually import the app** (skipping stale
+> environments with a warning), starts uvicorn detached, and waits for `/health` before
+> reporting success. It fails loudly with the log tail if the backend dies.
+
+For Apple Silicon native MLX generation, install the MLX stack first:
+```bash
+python -m pip install mlx "mlx-audio @ git+https://github.com/Blaizzy/mlx-audio.git@784b29e2691a93ca7483147d86f61859dfaa6296"
+```
 
 **Developer Mode (with Vite HMR on Port 5173)**:
 ```bash
 ./milimo start --dev
 ```
 
-*(Native Apple Silicon MLX Acceleration)*:
+**Choosing an interpreter explicitly** (validated, never silently replaced):
 ```bash
-echo 'MINIMAX_MODEL_PATH=mlx-community/MiniMax-Music3-bf16' >> .env
-pip install mlx "mlx-audio @ git+https://github.com/Blaizzy/mlx-audio.git@784b29e2691a93ca7483147d86f61859dfaa6296"
-./scripts/start-backend.sh
+MILIMO_PYTHON=/path/to/python ./milimo start
 ```
 
----
+#### 4. Verify It Is Actually Up
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/health   # 200
+curl -s http://127.0.0.1:8000/health | python -m json.tool | head -5    # "status": "ok"
+curl -s -o /dev/null -w "%{http_code} %{content_type}\n" http://127.0.0.1:8000/  # 200 text/html
+```
+
+Then open [**http://localhost:8000**](http://localhost:8000) for the studio and
+[**http://localhost:8000/docs**](http://localhost:8000/docs) for the API. `./milimo status`
+reports the PID, health and active engine; `./milimo stop` shuts down cleanly.
+
+Troubleshooting (stale `sqlmodel`, empty submodules, busy port, blank SPA):
+[`docs/STARTUP.md`](docs/STARTUP.md#7-troubleshooting).
 
 ## 🔧 Operations
 
@@ -549,6 +577,7 @@ Milimo Music maintains a comprehensive, LLM-curated **Technical Encyclopedia and
 ### Operator Guides (`docs/`)
 | Document | Description |
 |---|---|
+| 🚀 [**Start Milimo Music (`docs/STARTUP.md`)**](docs/STARTUP.md) | Verified launch path: prerequisites, install, interpreter selection, health/SPA verification, stop, Docker, troubleshooting |
 | ⚙️ [**Operations: Performance, Memory & Telemetry (`docs/OPERATIONS.md`)**](docs/OPERATIONS.md) | Measured tuning knobs, accelerator caps, memory truth (`phys_footprint`), leak verdict, benchmark harnesses and the licence gate |
 | 🎞️ [**Video Delivery, QC & Consistency (`docs/VIDEO_DELIVERY.md`)**](docs/VIDEO_DELIVERY.md) | Takes, six delivery presets, aspect variants, QC thresholds, captions, manifest, consistency modes and the lip-sync engine ladder |
 | 📚 [**Heartlib Bible (`docs/HEARTLIB_BIBLE.md`)**](docs/HEARTLIB_BIBLE.md) | Deep reference for the legacy HeartMuLa/HeartCodec stack |
